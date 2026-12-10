@@ -397,6 +397,27 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
       skills: Object.fromEntries(skills),
       orchestrator: composePrompt(body, 'orchestrator'), worker: composePrompt(body, 'worker'), scope: '' }
   } },
+  'GET telemetry/push': { query: ['afterCallId', 'afterCompactionId', 'afterStageId', 'limit', 'since'], answer: () => ({
+    generated_at: '2026-09-23T00:00:00Z',
+    repository: server.setup.accounts?.repository ?? null,
+    heartbeat: { tokens_total: { input: 0, output: 0, cache_read: null, cache_write: null, reasoning: null, total: 0, cache_hit_ratio: null, calls: 0, failed_attempts: 0, llm_ms: 0, tool_ms: 0, compactions: 0 } },
+    pipeline: { by_role: {}, by_stage: {}, stages: {} },
+    tasks: [],
+    token_calls: [],
+    token_compactions: [],
+    stage_events: [],
+    watermarks: { last_call_id: 0, last_compaction_id: 0, last_stage_id: 0 },
+  }) },
+  'POST telemetry/push': { answer: () => ({
+    pushed: false,
+    batches: 0,
+    status: { enabled: false, url: '', instance_id: 'master', interval_ms: 30000, last_pushed_at: null, last_error: null, consecutive_failures: 0,
+      watermarks: { last_call_id: 0, last_compaction_id: 0, last_stage_id: 0 } },
+  }) },
+  'GET telemetry/status': { answer: () => ({
+    enabled: false, url: '', instance_id: 'master', interval_ms: 30000, last_pushed_at: null, last_error: null, consecutive_failures: 0,
+    watermarks: { last_call_id: 0, last_compaction_id: 0, last_stage_id: 0 },
+  }) },
 }
 
 function match(method: string, segments: string[]) {

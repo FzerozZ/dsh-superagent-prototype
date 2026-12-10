@@ -20,6 +20,16 @@ export const Config = s.object({
     .description('Pages of thread context one assessment may read.').volatile(),
   admissionContextTimeoutMs: s.number().min(LIMITS.admissionContextTimeoutMs.min).max(LIMITS.admissionContextTimeoutMs.max).step(1)
     .default(15000).description('Time limit of one context read during an assessment, in milliseconds.').volatile(),
+  telemetryPushEnabled: s.boolean().default(false)
+    .description('Enable periodic telemetry pushes to an external Cloudflare Worker console.').volatile(),
+  telemetryPushUrl: s.string().default('')
+    .description('Target HTTP(S) ingest URL for telemetry pushes (e.g. https://.../api/ingest/push).').volatile(),
+  telemetryPushToken: s.string().default('')
+    .description('Optional Bearer token for telemetry push authentication (falls back to DSH_SUPERAGENT_TELEMETRY_TOKEN).').volatile(),
+  telemetryPushIntervalMs: s.number().min(5000).max(3600000).step(1000).default(30000)
+    .description('Interval between telemetry pushes, in milliseconds.').volatile(),
+  telemetryPushInstanceId: s.string().default('')
+    .description('Optional instance identifier included in telemetry push payloads (defaults to masterId).').volatile(),
 })
 export type DeploymentConfig = ReturnType<typeof Config>
 export interface Machine {
@@ -27,6 +37,11 @@ export interface Machine {
   promptMaxChars: Volatile<number>
   admissionContextMaxPages: Volatile<number>
   admissionContextTimeoutMs: Volatile<number>
+  telemetryPushEnabled: Volatile<boolean>
+  telemetryPushUrl: Volatile<string>
+  telemetryPushToken: Volatile<string>
+  telemetryPushIntervalMs: Volatile<number>
+  telemetryPushInstanceId: Volatile<string>
 }
 const MOVED: Record<string, string> = {
   repository: 'on the GitHub Source', branchPrefix: 'in the prepare command of the Execution settings', github: 'on the GitHub Source',
@@ -38,8 +53,14 @@ const MOVED: Record<string, string> = {
 export function machineOf(config: DeploymentConfig): Machine {
   const unknown = Object.keys(config).filter(key => !(key in (Config.dict ?? {})))
   if (unknown.length) throw new Error(`dsh-superagent configuration has keys it does not use: ${unknown.map(key => MOVED[key] ? `${key} (now ${MOVED[key]})` : key).join(', ')}; docs/006-deployment.md lists the keys`)
-  const { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs } = config
-  return { stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs }
+  const {
+    stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs,
+    telemetryPushEnabled, telemetryPushUrl, telemetryPushToken, telemetryPushIntervalMs, telemetryPushInstanceId,
+  } = config
+  return {
+    stateDir, promptMaxChars, admissionContextMaxPages, admissionContextTimeoutMs,
+    telemetryPushEnabled, telemetryPushUrl, telemetryPushToken, telemetryPushIntervalMs, telemetryPushInstanceId,
+  }
 }
 
 export const GithubAccountsSchema = z.object({

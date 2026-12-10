@@ -44,9 +44,27 @@ describe('configuration schema', () => {
     expect(() => Config({})).toThrow('stateDir')
     const read = machineOf(Config({ stateDir: join(dir, 'state') }))
     // Limits are volatile references that the loader updates in place and callers read when used.
-    expect({ ...read, promptMaxChars: read.promptMaxChars.get(), admissionContextMaxPages: read.admissionContextMaxPages.get(),
-      admissionContextTimeoutMs: read.admissionContextTimeoutMs.get() })
-      .toEqual({ stateDir: join(dir, 'state'), promptMaxChars: 100000, admissionContextMaxPages: 10, admissionContextTimeoutMs: 15000 })
+    expect({
+      stateDir: read.stateDir,
+      promptMaxChars: read.promptMaxChars.get(),
+      admissionContextMaxPages: read.admissionContextMaxPages.get(),
+      admissionContextTimeoutMs: read.admissionContextTimeoutMs.get(),
+      telemetryPushEnabled: read.telemetryPushEnabled.get(),
+      telemetryPushUrl: read.telemetryPushUrl.get(),
+      telemetryPushToken: read.telemetryPushToken.get(),
+      telemetryPushIntervalMs: read.telemetryPushIntervalMs.get(),
+      telemetryPushInstanceId: read.telemetryPushInstanceId.get(),
+    }).toEqual({
+      stateDir: join(dir, 'state'),
+      promptMaxChars: 100000,
+      admissionContextMaxPages: 10,
+      admissionContextTimeoutMs: 15000,
+      telemetryPushEnabled: false,
+      telemetryPushUrl: '',
+      telemetryPushToken: '',
+      telemetryPushIntervalMs: 30000,
+      telemetryPushInstanceId: '',
+    })
     expect(() => Config(minimal({ stateDir: 'relative/dir' }))).toThrow()
     expect(() => Config(minimal({ stateDir: '~/dir' }))).toThrow()
   })

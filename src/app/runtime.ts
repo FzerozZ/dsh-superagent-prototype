@@ -46,6 +46,9 @@ import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
+import { TokenMetrics } from './token-metrics.ts'
+import { TelemetryPusher } from './telemetry-pusher.ts'
+import { executorLoad } from './views/tickets.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
@@ -70,6 +73,8 @@ export class Runtime extends Service implements SourceHost {
   readonly outbox: Outbox
   readonly engine: Engine
   readonly passes: Passes
+  readonly tokenMetrics: TokenMetrics
+  readonly telemetryPusher: TelemetryPusher
   readonly ready: Promise<void>
   private readonly board = new HealthBoard()
   private readonly runtimeHealth = this.board.claim('runtime', { state: 'starting', detail: '' })
@@ -103,6 +108,7 @@ export class Runtime extends Service implements SourceHost {
       const prompts = this.prompts = new Prompts(store, () => machine.promptMaxChars.get(), deployed, feishu)
       const masterId = this.masterId = store.get(KV.runtime.masterId) ?? `orchestrator-${key(machine.stateDir)}`
       store.set(KV.runtime.masterId, masterId)
+      const tokenMetrics = this.tokenMetrics = new TokenMetrics({ context: ctx, store, masterId, report })
       const commands = this.commands = new Commands(() => setup.deployment, setup.commandEnvironment, this.lifetime)
       const board = this.board
       const effects = this.effects = new Effects(store, board)
@@ -125,10 +131,33 @@ export class Runtime extends Service implements SourceHost {
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })
-      this.executor = new DshExecutor({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
+      const observedEngine = () => ({
+        assignmentStarted: (ticketId: string, assignmentId: string) => runtime.engine.assignmentStarted(ticketId, assignmentId),
+        inputsDelivered: (ticketId: string, assignmentId: string, inputIds: string[]) => runtime.engine.inputsDelivered(ticketId, assignmentId, inputIds),
+        inputsRead: (ticketId: string, inputIds: string[]) => runtime.engine.inputsRead(ticketId, inputIds),
+        turnEnded: (ticketId: string, assignmentId: string) => runtime.engine.turnEnded(ticketId, assignmentId),
+        deliveryFailed: (ticketId: string, assignmentId: string, error: string) => runtime.engine.deliveryFailed(ticketId, assignmentId, error),
+        assignmentInterrupted: (ticketId: string, assignmentId: string) => runtime.engine.assignmentInterrupted(ticketId, assignmentId),
+        report: (ticketId: string, value: Parameters<Engine['report']>[1]) => {
+          const updated = runtime.engine.report(ticketId, value)
+          store.afterCommit(() => { tokenMetrics.observeReport(ticketId, value) })
+          return updated
+        },
+      })
+      this.executor = new DshExecutor({ context: ctx, get engine() { return observedEngine() }, store, effects, health: board.claim('worker'), machine,
         lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
-        repliedTo: trigger => repliedTo({ store, sources }, trigger) })
-      this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
+        repliedTo: trigger => repliedTo({ store, sources }, trigger),
+        onPrepare: (ticketId, startedAtMs, endedAtMs, error) => { tokenMetrics.observePrepare(ticketId, startedAtMs, endedAtMs, error) } })
+      this.assessor = new MasterAssessor({ get engine() {
+        return {
+          candidate: (triggerId: string) => runtime.engine.candidate(triggerId),
+          candidateDelivered: (evalId: string) => {
+            runtime.engine.candidateDelivered(evalId)
+            tokenMetrics.observeCandidateDelivered(evalId)
+          },
+          decide: (triggerId: string, outcome: Parameters<Engine['decide']>[1]) => runtime.engine.decide(triggerId, outcome),
+        }
+      }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused() })
@@ -136,6 +165,7 @@ export class Runtime extends Service implements SourceHost {
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
         outbox, prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome), emit: event => {
+          tokenMetrics.observeDomain(event)
           // Notify the main Session only about domain events it did not initiate itself.
           const notice = this.quiet ? undefined : eventNotice(event, id => store.tickets.get(id))
           if (notice) sessions.notify(...notice)
@@ -159,10 +189,35 @@ export class Runtime extends Service implements SourceHost {
       this.sourceDeps = { store, engine, outbox, commands, sources, get ready() { return runtime.ready },
         get deployment() { return setup.deployment }, configured: () => setup.configured(),
         get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem }, receive: trigger => passes.receive(trigger) }
-      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
+      const toolEngine = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'report') {
+            return (ticketId: string, value: Parameters<Engine['report']>[1]) => {
+              const updated = target.report(ticketId, value)
+              store.afterCommit(() => { tokenMetrics.observeReport(ticketId, value) })
+              return updated
+            }
+          }
+          const value = Reflect.get(target, prop, receiver)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+      this.toolHost = { context: ctx, engine: toolEngine, store, prompts, sessions, settings: this.settings, assessor, resources,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
+      this.telemetryPusher = new TelemetryPusher({
+        store,
+        machine,
+        masterId,
+        lifetime: this.lifetime,
+        repository: () => setup.configured() ? setup.deployment.repository : undefined,
+        load: () => {
+          const currentSettings = store.settings()
+          return { ...executorLoad(store, executor.activeCount()), maxWorkers: currentSettings.executor.maxWorkers, paused: currentSettings.paused }
+        },
+        log: message => { ctx.logger.warn('%s', message) },
+      })
       this.ready = this.initialize()
     } catch (error) {
       // Release the database and state lock if initialization fails so an in-process restart can reacquire them.
@@ -207,6 +262,7 @@ export class Runtime extends Service implements SourceHost {
     }
     this.sessions.install()
     this.executor.install()
+    this.tokenMetrics.install()
     await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
@@ -214,12 +270,13 @@ export class Runtime extends Service implements SourceHost {
     this.executor.resume()
     this.passes.start()
     this.effects.start()
+    this.telemetryPusher.start()
     this.runtimeHealth.set({ state: 'ready', detail: 'Orchestrator is ready', at: now() })
   }
   private httpHost(): HttpHost {
     const runtime = this
-    const { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
-    return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
+    const { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes, telemetryPusher } = this
+    return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, telemetryPusher,
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
@@ -234,9 +291,10 @@ export class Runtime extends Service implements SourceHost {
       const ids = [this.masterId, ...this.store.tickets.list().map(ticket => workerSessionId(ticket.id))]
       const agents = ids.map(id => this.ctx.agents.get(id as SessionId)).filter((agent): agent is Agent => agent !== undefined)
       for (const agent of agents) agent.cancel({ kind: 'user' }, { keepInbox: true })
-      await Promise.allSettled([passes, this.effects.drain(), ...agents.map(agent => agent.whenIdle())])
+      await Promise.allSettled([passes, this.effects.drain(), this.telemetryPusher.stop(), ...agents.map(agent => agent.whenIdle())])
       // The workers' jobs and subagents stop too: their ends would start worker turns without the tool limits released below.
       await this.executor.shutdown()
+      this.tokenMetrics.dispose()
       this.executor.dispose()
       this.sessions.dispose()
       for (const dispose of this.disposers.reverse()) dispose()

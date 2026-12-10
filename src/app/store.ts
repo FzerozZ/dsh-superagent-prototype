@@ -84,6 +84,86 @@ export class Store implements Repositories {
             CREATE INDEX IF NOT EXISTS trigger_thread_at ON trigger_thread(thread, at);
             CREATE INDEX IF NOT EXISTS decision_thread ON decision(thread);
             CREATE INDEX IF NOT EXISTS effect_due ON effect(kind, due, seq);
+            CREATE TABLE IF NOT EXISTS token_call (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              at TEXT NOT NULL,
+              session_id TEXT NOT NULL,
+              role TEXT NOT NULL,
+              stage TEXT NOT NULL,
+              ticket_id TEXT,
+              issue_number INTEGER,
+              eval_id TEXT,
+              decision_id TEXT,
+              turn INTEGER,
+              step INTEGER,
+              provider TEXT,
+              model TEXT,
+              context_tokens INTEGER,
+              context_window INTEGER,
+              context_ratio REAL,
+              projected_tokens INTEGER,
+              breakdown_system INTEGER,
+              breakdown_tools INTEGER,
+              breakdown_message INTEGER,
+              input_tokens INTEGER,
+              output_tokens INTEGER,
+              cache_read_tokens INTEGER,
+              cache_write_tokens INTEGER,
+              reasoning_tokens INTEGER,
+              total_tokens INTEGER,
+              duration_ms INTEGER,
+              tool_ms INTEGER NOT NULL DEFAULT 0,
+              tool_calls INTEGER NOT NULL DEFAULT 0,
+              tools_used TEXT,
+              thinking_preview TEXT,
+              text_preview TEXT,
+              usage_source TEXT NOT NULL,
+              attempt_failed INTEGER NOT NULL DEFAULT 0,
+              interrupted INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS token_call_ticket ON token_call(ticket_id, at);
+            CREATE INDEX IF NOT EXISTS token_call_eval ON token_call(eval_id, at);
+            CREATE INDEX IF NOT EXISTS token_call_issue ON token_call(issue_number, at);
+            CREATE INDEX IF NOT EXISTS token_call_at ON token_call(at);
+            CREATE TABLE IF NOT EXISTS token_compaction (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              at TEXT NOT NULL,
+              session_id TEXT NOT NULL,
+              role TEXT NOT NULL,
+              ticket_id TEXT,
+              issue_number INTEGER,
+              kind TEXT NOT NULL,
+              before_tokens INTEGER,
+              after_tokens INTEGER,
+              shadowed_tokens INTEGER,
+              ratio REAL,
+              duration_ms INTEGER,
+              summary_input_tokens INTEGER,
+              summary_output_tokens INTEGER,
+              summary_cache_read_tokens INTEGER,
+              error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS token_compaction_ticket ON token_compaction(ticket_id, at);
+            CREATE INDEX IF NOT EXISTS token_compaction_at ON token_compaction(at);
+            CREATE TABLE IF NOT EXISTS stage_event (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              at TEXT NOT NULL,
+              stage TEXT NOT NULL,
+              ticket_id TEXT,
+              issue_number INTEGER,
+              eval_id TEXT,
+              decision_id TEXT,
+              session_id TEXT,
+              started_at TEXT,
+              ended_at TEXT,
+              duration_ms INTEGER,
+              outcome TEXT,
+              summary TEXT,
+              detail_json TEXT
+            );
+            CREATE INDEX IF NOT EXISTS stage_event_ticket ON stage_event(ticket_id, at);
+            CREATE INDEX IF NOT EXISTS stage_event_eval ON stage_event(eval_id, at);
+            CREATE INDEX IF NOT EXISTS stage_event_at ON stage_event(at);
           `)
           this.addColumns()
           if (migrating) migrateTo11(this)

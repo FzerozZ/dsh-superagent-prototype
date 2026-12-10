@@ -7,6 +7,12 @@
 - id: dsh-superagent
   config:
     stateDir: <absolute path, for example /home/me/.dsh/state/superagent>
+    # Optional: periodic telemetry push to an external Cloudflare Worker dashboard (all volatile, live-editable without restart).
+    # telemetryPushEnabled: true
+    # telemetryPushUrl: https://superagent-console.fzerolong.workers.dev/api/ingest/push
+    # telemetryPushToken: <optional bearer token, or set DSH_SUPERAGENT_TELEMETRY_TOKEN env var>
+    # telemetryPushIntervalMs: 30000
+    # telemetryPushInstanceId: superagent-prod
 # Feishu is optional: uncomment to enable its Source, then set the bot's lark-cli on the Feishu Source.
 # - id: dsh-superagent-feishu
 #   disabled: false

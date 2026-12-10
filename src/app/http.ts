@@ -27,6 +27,8 @@ import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
+import { telemetryPush } from './views/telemetry.ts'
+import type { TelemetryPusher } from './telemetry-pusher.ts'
 
 export interface HttpHost {
   readonly store: Store
@@ -41,6 +43,7 @@ export interface HttpHost {
   readonly health: Record<string, Health>
   readonly machine: Machine
   readonly masterId: string
+  readonly telemetryPusher?: Pick<TelemetryPusher, 'status' | 'pushNow'>
   /** Resolves once startup finishes or setup determines what is still missing. */
   readonly ready: Promise<void>
   /** Resolved deployment; throws if read while waiting for setup (`!configured()`). */
@@ -144,6 +147,13 @@ const DecisionsQuery = z.object({ kind: z.string().default(''), window: z.litera
   limit: limit(30, 200) })
 const count = z.coerce.number().int().nonnegative()
 const PromptsQuery = z.object({ revision: count.optional(), offset: count.default(0) })
+const TelemetryPushQuerySchema = z.object({
+  afterCallId: count.catch(0),
+  afterCompactionId: count.catch(0),
+  afterStageId: count.catch(0),
+  limit: limit(200, 500),
+  since: z.string().optional(),
+})
 const SourceBlock = z.templateLiteral(['source:', z.string().regex(/^[a-z][a-z0-9-]*$/)])
 const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), SourceBlock])
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
@@ -210,6 +220,16 @@ function routes(runtime: HttpHost): Routes {
       return savePrompts(runtime, request.config, request.baseRevision, 'panel')
     },
     'POST prompts/preview': async input => runtime.prompts.preview(await promptBody(input)),
+    'GET telemetry/push': ({ query }) => telemetryPush(store, runtime.configured() ? runtime.deployment.repository : undefined,
+      TelemetryPushQuerySchema.parse(query)),
+    'POST telemetry/push': async () => {
+      if (!runtime.telemetryPusher) throw new RouteError(404, 'Telemetry pusher is not available')
+      return runtime.telemetryPusher.pushNow()
+    },
+    'GET telemetry/status': () => {
+      if (!runtime.telemetryPusher) throw new RouteError(404, 'Telemetry pusher is not available')
+      return runtime.telemetryPusher.status()
+    },
   }
 }
 function decoded(segment: string): string {
