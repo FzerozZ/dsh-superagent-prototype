@@ -1,5 +1,6 @@
 /** Read-only telemetry aggregation and incremental push payload builder for external Cloudflare Worker dashboards. */
 import { latestReport, liveTicket, ticketStage, type Ticket } from '../../core/index.ts'
+import { pullOf } from '../../sources/github-pull.ts'
 import type { Store } from '../store.ts'
 import { ticketIssueNumber } from '../token-metrics.ts'
 
@@ -53,6 +54,11 @@ function cacheHitRatio(input: number, cacheRead: number | null, cacheWrite: numb
 function issueUrlOf(repository: string | undefined, issueNumber: number | null): string | null {
   if (!repository || issueNumber === null) return null
   return `https://github.com/${repository}/issues/${issueNumber}`
+}
+
+function prUrlOf(repository: string | undefined, prNumber: number | null): string | null {
+  if (!repository || prNumber === null) return null
+  return `https://github.com/${repository}/pull/${prNumber}`
 }
 
 function aggregateRow(row: Record<string, unknown> | undefined): TokenTotals {
@@ -114,6 +120,8 @@ function buildBucket(row: Record<string, unknown>): StageBucket {
 function buildTaskSnapshot(store: Store, ticket: Ticket, repository: string | undefined) {
   const issueNumber = ticketIssueNumber(store, ticket)
   const issueUrl = issueUrlOf(repository, issueNumber)
+  const prNumber = pullOf(ticket) ?? null
+  const prUrl = prUrlOf(repository, prNumber)
   const totalsRow = store.db.prepare(`SELECT ${AGGREGATE_SELECT} FROM token_call WHERE ticket_id = ?`).get(ticket.id) as Record<string, unknown> | undefined
   const totals = aggregateRow(totalsRow)
 
@@ -151,6 +159,8 @@ function buildTaskSnapshot(store: Store, ticket: Ticket, repository: string | un
     title: ticket.title,
     issue_number: issueNumber,
     issue_url: issueUrl,
+    pr_number: prNumber,
+    pr_url: prUrl,
     status: liveTicket(ticket) ? 'open' : 'ended',
     stage: stage.stage,
     action: 'action' in stage ? stage.action : null,

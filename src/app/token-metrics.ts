@@ -86,12 +86,6 @@ export function ticketIssueNumber(store: Pick<Store, 'triggers'>, ticket: Ticket
     const raw = threadKey.slice('github:'.length)
     return /^\d+$/.test(raw) ? Number(raw) : null
   }
-  const own = ticket.follows?.find(item => item.own && fromKey(item.thread) !== null)
-  if (own) return fromKey(own.thread)
-  for (const follow of ticket.follows ?? []) {
-    const num = fromKey(follow.thread)
-    if (num !== null) return num
-  }
   for (const channel of ticket.channels) {
     if (channel.source !== 'github') continue
     const num = fromKey(channel.thread) ?? (channel.address.number && /^\d+$/.test(channel.address.number) ? Number(channel.address.number) : null)
@@ -100,6 +94,12 @@ export function ticketIssueNumber(store: Pick<Store, 'triggers'>, ticket: Ticket
   const origin = store.triggers.get(ticket.origin.triggerId)
   for (const ref of origin?.threads ?? []) {
     if (ref.source === 'github' && /^\d+$/.test(ref.id)) return Number(ref.id)
+  }
+  const own = ticket.follows?.find(item => item.own && fromKey(item.thread) !== null)
+  if (own) return fromKey(own.thread)
+  for (const follow of ticket.follows ?? []) {
+    const num = fromKey(follow.thread)
+    if (num !== null) return num
   }
   return null
 }
