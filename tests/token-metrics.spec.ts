@@ -240,6 +240,7 @@ it('collects orchestrator, worker, subagent, compaction, and stage analysis end-
   expect(task.issue_url).toBe('https://github.com/acme/widgets/issues/42')
   expect(task.pr_number).toBe(42)
   expect(task.pr_url).toBe('https://github.com/acme/widgets/pull/42')
+  expect(task.codex_status).toBe('pending')
   expect(task.tokens.calls).toBe(5)
   expect(task.tokens.failed_attempts).toBe(1)
   expect(task.tokens.compactions).toBe(1)

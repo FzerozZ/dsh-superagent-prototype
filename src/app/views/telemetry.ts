@@ -61,6 +61,33 @@ function prUrlOf(repository: string | undefined, prNumber: number | null): strin
   return `https://github.com/${repository}/pull/${prNumber}`
 }
 
+type CodexStatus = 'pending' | 'running' | 'passed' | 'findings' | 'skipped' | null
+
+function parseCodexStatus(text: string, kind: unknown): Exclude<CodexStatus, 'pending' | null> | null {
+  if (/"status"\s*:\s*"running"/.test(text)) return 'running'
+  if (/"status"\s*:\s*"completed"/.test(text)) {
+    if (/"has_unresolved_findings"\s*:\s*true/.test(text) || /"has_any_findings"\s*:\s*true/.test(text)) return 'findings'
+    return 'passed'
+  }
+  if (/create an environment|no codex environment|review was skipped/i.test(text)) return 'skipped'
+  if (kind === 'inline' || kind === 'review') return 'findings'
+  return null
+}
+
+function codexStatusOf(store: Store, ticket: Ticket, prNumber: number | null): CodexStatus {
+  if (prNumber === null) return null
+  for (let i = ticket.inputs.length - 1; i >= 0; i--) {
+    const input = ticket.inputs[i]!
+    if (input.kind !== 'trigger') continue
+    const trigger = store.triggers.get(input.triggerId)
+    if (!trigger || trigger.source !== 'github') continue
+    if (!trigger.actor.id.toLowerCase().includes('codex')) continue
+    const parsed = parseCodexStatus(trigger.text, trigger.meta.kind)
+    if (parsed) return parsed
+  }
+  return 'pending'
+}
+
 function aggregateRow(row: Record<string, unknown> | undefined): TokenTotals {
   const input = numOrZero(row?.input)
   const output = numOrZero(row?.output)
@@ -122,6 +149,7 @@ function buildTaskSnapshot(store: Store, ticket: Ticket, repository: string | un
   const issueUrl = issueUrlOf(repository, issueNumber)
   const prNumber = pullOf(ticket) ?? null
   const prUrl = prUrlOf(repository, prNumber)
+  const codexStatus = codexStatusOf(store, ticket, prNumber)
   const totalsRow = store.db.prepare(`SELECT ${AGGREGATE_SELECT} FROM token_call WHERE ticket_id = ?`).get(ticket.id) as Record<string, unknown> | undefined
   const totals = aggregateRow(totalsRow)
 
@@ -161,6 +189,7 @@ function buildTaskSnapshot(store: Store, ticket: Ticket, repository: string | un
     issue_url: issueUrl,
     pr_number: prNumber,
     pr_url: prUrl,
+    codex_status: codexStatus,
     status: liveTicket(ticket) ? 'open' : 'ended',
     stage: stage.stage,
     action: 'action' in stage ? stage.action : null,
