@@ -38,7 +38,7 @@ export const IssueSchema = CommentSchema.extend({
 })
 export type GithubIssue = z.infer<typeof IssueSchema>
 type Opened = Pick<GithubIssue, 'number' | 'title' | 'body' | 'user' | 'created_at' | 'html_url'>
-export interface PullRef { number: number; isPr: boolean; url?: string; prAuthor?: string }
+export interface PullRef { number: number; isPr: boolean; url?: string; prAuthor?: string; headSha?: string }
 /**
  * True when GitHub reports the account as a regular user rather than a bot or GitHub App.
  * Review bots running under ordinary user accounts count as human here; the prompts identify which accounts are automated.
@@ -61,6 +61,22 @@ export const mentions = (text: string, login: string): boolean =>
   new RegExp(`(?:^|[^a-zA-Z0-9_@])@${escapeRegExp(login)}(?![a-zA-Z0-9_-])`, 'i').test(text)
 const author = (user: { login: string; type?: string }, agent: string) =>
   ({ actor: { source: SOURCE, id: user.login }, human: isHumanLogin(user) && !sameName(user.login, agent) })
+const CleanReview = z.object({ commit_sha: z.string().min(1), status: z.literal('completed'),
+  has_any_findings: z.literal(false), has_unresolved_findings: z.literal(false) })
+const CleanCodexSummary = z.object({ code_review: CleanReview,
+  security_review: z.union([CleanReview, z.object({ status: z.null(), has_any_findings: z.null().optional(),
+    has_unresolved_findings: z.null().optional() })]).nullish() })
+function cleanCodexReview(comment: GithubComment, headSha: string): boolean {
+  if (comment.user.type !== 'Bot' || !sameName(comment.user.login, 'chatgpt-codex-connector[bot]')) return false
+  const state = /^<!-- codex-review-state:v1 (.+) -->\r?$/m.exec(comment.body ?? '')?.[1]
+  if (!state) return false
+  try {
+    const parsed = CleanCodexSummary.safeParse(JSON.parse(state))
+    if (!parsed.success || parsed.data.code_review.commit_sha !== headSha) return false
+    const security = parsed.data.security_review
+    return !security || security.status === null || security.commit_sha === headSha
+  } catch { return false }
+}
 /** Builds a trigger for a comment or review; text is empty for a bodyless comment or a `COMMENTED` review without a body. */
 export function commentTrigger(comment: GithubComment, ref: PullRef, kind: 'conversation' | 'inline' | 'review', agent: string): Trigger {
   const at = comment.updated_at ?? comment.submitted_at ?? comment.created_at ?? new Date().toISOString()
@@ -68,6 +84,7 @@ export function commentTrigger(comment: GithubComment, ref: PullRef, kind: 'conv
   const id = key('github-comment', comment.html_url ?? `github:${ref.number}`, String(comment.id), version)
   return { id, source: SOURCE, threads: [{ source: SOURCE, id: String(ref.number) }], ...author(comment.user, agent), at,
     text: commentText(comment, kind),
+    ...(kind === 'conversation' && ref.isPr && ref.headSha && cleanCodexReview(comment, ref.headSha) ? { recordOnly: true } : {}),
     ...(mentions(comment.body ?? '', agent) ? { addressed: 'mention' as const } : {}),
     channel: githubChannel(ref.number, comment.html_url ?? undefined),
     ...(comment.html_url ?? ref.url ? { url: comment.html_url ?? ref.url } : {}),

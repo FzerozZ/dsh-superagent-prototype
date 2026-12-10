@@ -18,6 +18,7 @@ import { HealthBoard } from '../src/infra/health.ts'
 import { testDeployment } from './fixtures/deployment.ts'
 import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
 import { sourceContextOf, type SourceContextDeps } from '../src/app/source-context.ts'
+import { telemetryPush } from '../src/app/views/telemetry.ts'
 import { SetupError, type SetupProblem } from '../src/setup.ts'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -862,6 +863,39 @@ describe('github source', () => {
     const since = encodeURIComponent('2026-09-08T00:00:00.000Z')
     expect(reads.filter(path => path.includes('/comments'))).toEqual([`issues/12/comments?per_page=100&since=${since}`])
     h.store.close()
+  })
+  it.each(['clean', 'stale', 'findings', 'lookalike', 'ambiguous'] as const)('handles a %s Codex summary on a ready PR', async kind => {
+    const h = host()
+    try {
+      const at = new Date().toISOString()
+      const ref = { source: 'github', id: '12' }
+      const report = { state: 'ready' as const, summary: 'Verified PR', at }
+      h.store.tickets.save({ ...openTicket('ticket'), ...pulled(12),
+        assignments: [{ id: 'assignment', state: 'running', createdAt: at, report }] })
+      subscribed(h, ref, { isPr: true, title: 'Fix the margin' })
+      h.store.set(KV.github.cursor(12), new Date(Date.parse(at) - 1000).toISOString())
+      const review = { commit_sha: kind === 'stale' ? 'previous' : 'abc', status: 'completed', has_any_findings: kind === 'findings',
+        has_unresolved_findings: kind === 'ambiguous' ? null : kind === 'findings' }
+      const body = `<!-- codex-review-state:v1 ${JSON.stringify({ code_review: review, security_review: { status: null } })} -->`
+      github(h, { notifications: [], 'pulls/12': openPull(12), 'issues/12/comments': [{ id: 5, body, updated_at: at,
+        user: { login: kind === 'lookalike' ? 'codex-lookalike' : 'chatgpt-codex-connector[bot]', type: kind === 'lookalike' ? 'User' : 'Bot' } }] })
+      await pollGithubThreads(h)
+      const ticket = h.store.tickets.get('ticket')!
+      expect(ticket.assignments[0]?.report).toEqual(report)
+      expect(ticket.inputs).toHaveLength(1)
+      if (kind === 'clean') {
+        expect(ticket.undelivered).toEqual([])
+        expect(h.executor.deliver).not.toHaveBeenCalled()
+        expect(h.store.threads.get('github:12')?.pending).toEqual([])
+        expect(telemetryPush(h.store, 'acme/widgets').tasks[0]).toMatchObject({ codex_status: 'passed', stage: 'person', action: 'review', outcome: 'ready' })
+        await pollGithubThreads(h)
+        expect(h.store.tickets.get('ticket')?.inputs).toEqual(ticket.inputs)
+        expect(h.executor.deliver).not.toHaveBeenCalled()
+      } else {
+        expect(ticket.undelivered).toEqual([ticket.inputs[0]!.id])
+        expect(h.executor.deliver).toHaveBeenCalledOnce()
+      }
+    } finally { h.store.close() }
   })
   it('keeps one body Trigger for an Issue that a later poll reads again', async () => {
     const h = host()

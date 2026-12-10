@@ -48,15 +48,17 @@ export class Intake extends EnginePart {
     }
     for (const [ticketId, { ticket, context: followed }] of reached) {
       this.tickets.addInput(ticket, { id: key('input', ticketId, 'trigger', trigger.id), kind: 'trigger', triggerId: trigger.id, at,
-        ...trigger.human ? { human: true } : {}, ...followed ? { context: true } : {} })
+        ...trigger.human ? { human: true } : {}, ...trigger.recordOnly ? { recordOnly: true } : {}, ...followed ? { context: true } : {} })
     }
     const fanout = [...reached.keys()], context = fanout.filter(id => reached.get(id)!.context)
     const disposition = { fanout, ...context.length ? { context } : {}, at }
     this.repo.triggers.saveDisposition(trigger.id, disposition)
     // A person's message that no ticket decides, such as one that reached only tickets a person stopped or that follow the
     // Thread for context, and every bot's, goes to Eval.
-    if (!this.owners(trigger).length) this.queueForEval(trigger)
-    for (const ticketId of fanout) this.tickets.wake(ticketId)
+    if (!trigger.recordOnly) {
+      if (!this.owners(trigger).length) this.queueForEval(trigger)
+      for (const ticketId of fanout) this.tickets.wake(ticketId)
+    }
     this.emit('trigger.received', { triggerId: trigger.id, threads: trigger.threads.map(threadKey) })
     return 'stored'
   }
