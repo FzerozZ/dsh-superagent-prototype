@@ -42,8 +42,8 @@ export interface TelemetryPusherHost {
   debounceMs?: number
 }
 
-const BATCH_LIMIT = 200
-const MAX_BATCHES_PER_TICK = 5
+const BATCH_LIMIT = 50
+const MAX_BATCHES_PER_TICK = 10
 const REQUEST_TIMEOUT_MS = 15_000
 const MIN_HEARTBEAT_MS = 5_000
 const DEFAULT_DEBOUNCE_MS = 500

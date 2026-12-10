@@ -49,8 +49,6 @@ interface ActiveEvalTiming {
   reads: string[]
 }
 
-const PREVIEW_MAX = 1000
-const SUMMARY_MAX = 2000
 const MAX_PENDING_KEYS = 500
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -58,7 +56,6 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
 const asInt = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : null
 const asString = (value: unknown): string | null => typeof value === 'string' && value.length > 0 ? value : null
-const truncate = (text: string, max = PREVIEW_MAX): string => text.length <= max ? text : `${text.slice(0, max)}…`
 const isoAt = (time: unknown): string => {
   const ms = typeof time === 'number' && Number.isFinite(time) && time >= 0 && time <= 8.64e15 ? time : Date.now()
   return new Date(ms).toISOString()
@@ -112,19 +109,19 @@ function formatToolSummary(name: string, args: Record<string, unknown> | undefin
   if (name === 'orchestrator_eval_read') {
     const resource = asString(args.resource) ?? 'unknown'
     const target = asString(args.path) ?? asString(args.message_id) ?? asString(args.image_id) ?? asString(args.cursor)
-    return target ? `${name}(${resource}:${truncate(target, 80)})` : `${name}(${resource})`
+    return target ? `${name}(${resource}:${target})` : `${name}(${resource})`
   }
   if (name === 'read' || name === 'edit' || name === 'write') {
     const path = asString(args.path) ?? asString(args.file_path)
-    return path ? `${name}(${truncate(path, 80)})` : name
+    return path ? `${name}(${path})` : name
   }
   if (name === 'bash' || name === 'pwsh') {
     const cmd = asString(args.command)
-    return cmd ? `${name}(${truncate(cmd.replace(/\s+/g, ' ').trim(), 60)})` : name
+    return cmd ? `${name}(${cmd.replace(/\s+/g, ' ').trim()})` : name
   }
   if (name === 'subagent') {
     const task = asString(args.description) ?? asString(args.role) ?? asString(args.prompt) ?? asString(args.task)
-    return task ? `${name}(${truncate(task.replace(/\s+/g, ' ').trim(), 60)})` : name
+    return task ? `${name}(${task.replace(/\s+/g, ' ').trim()})` : name
   }
   return name
 }
@@ -198,7 +195,7 @@ export class TokenMetrics {
       const endedAt = new Date(endedAtMs).toISOString()
       const durationMs = Math.max(0, Math.round(endedAtMs - startedAtMs))
       const failed = error !== undefined
-      const summary = failed ? truncate(error instanceof Error ? error.message : String(error), SUMMARY_MAX) : 'Workspace prepared'
+      const summary = failed ? (error instanceof Error ? error.message : String(error)) : 'Workspace prepared'
       this.insertStageEvent({
         at: endedAt,
         stage: 'prepare',
@@ -235,10 +232,10 @@ export class TokenMetrics {
         endedAt: at,
         durationMs: null,
         outcome: report.state,
-        summary: truncate(report.summary, SUMMARY_MAX),
+        summary: report.summary,
         detail: {
           state: report.state,
-          ...(report.question ? { question: truncate(report.question, PREVIEW_MAX) } : {}),
+          ...(report.question ? { question: report.question } : {}),
           ...(report.askedBy ? { asked_by: report.askedBy } : {}),
           ...(report.answers ? { answers: report.answers } : {}),
         },
@@ -274,7 +271,7 @@ export class TokenMetrics {
         const activeEvalMs = timing?.deliveredAt ? this.diffMs(timing.deliveredAt, decision.at) : null
         const audit = asRecord(decision.audit)
         const outcome = decision.kind === 'ignore' && audit?.would_accept === true ? 'wouldAccept' : decision.kind
-        const summary = truncate(reasonText(decision.reason), SUMMARY_MAX)
+        const summary = reasonText(decision.reason)
         this.insertStageEvent({
           at: decision.at,
           stage: 'eval',
@@ -322,7 +319,7 @@ export class TokenMetrics {
           endedAt: ticket.ended.at,
           durationMs,
           outcome: ticket.ended.outcome,
-          summary: truncate(ticket.ended.reason ?? ticket.ended.outcome, SUMMARY_MAX),
+          summary: ticket.ended.reason ?? ticket.ended.outcome,
           detail: {
             by: ticket.ended.by,
             outcome: ticket.ended.outcome,
@@ -464,11 +461,11 @@ export class TokenMetrics {
           endedAt: isoAt(eventTime),
           durationMs: elapsed,
           outcome: isError ? 'error' : 'completed',
-          summary: truncate(task || resultText || 'subagent', SUMMARY_MAX),
+          summary: task || resultText || 'subagent',
           detail: {
             call_id: callId,
-            ...(task ? { task: truncate(task, SUMMARY_MAX) } : {}),
-            ...(resultText ? { result_preview: truncate(resultText, SUMMARY_MAX) } : {}),
+            ...(task ? { task } : {}),
+            ...(resultText ? { result_preview: resultText } : {}),
             is_error: isError,
           },
         })
@@ -582,8 +579,8 @@ export class TokenMetrics {
       inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, totalTokens,
       durationMs,
       toolsUsed.length ? JSON.stringify(toolsUsed) : null,
-      thinkingParts.length ? truncate(thinkingParts.join('\n'), PREVIEW_MAX) : null,
-      textParts.length ? truncate(textParts.join('\n'), PREVIEW_MAX) : null,
+      thinkingParts.length ? thinkingParts.join('\n') : null,
+      textParts.length ? textParts.join('\n') : null,
       hasUsage ? 'actual' : 'missing',
       attemptFailed ? 1 : 0,
       data.interrupted === true ? 1 : 0,
@@ -814,7 +811,7 @@ export class TokenMetrics {
       isoAt(endedAtMs), sessionId, who.role, who.ticketId, issueNumber, entry.kind ?? 'summary',
       before, after, entry.shadowedTokens ?? null, ratio, durationMs,
       entry.summaryInputTokens ?? null, entry.summaryOutputTokens ?? null, entry.summaryCacheReadTokens ?? null,
-      error ? truncate(error, SUMMARY_MAX) : null,
+      error,
     )
     this.host.onChange?.()
   }
