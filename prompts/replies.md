@@ -15,7 +15,6 @@ Name the concrete object and intended result so humans can recognize the accepte
 The host replies to the triggering message, so the reply already shows it; never repeat or quote it.
 This applies within an existing ticket without another mention.
 The host posts the worker-provided acknowledgement in the original thread and deduplicates by source trigger across workers and restarts, including the specific acknowledgement queued at ticket acceptance.
-Skip orchestrator_ack when the assignment already notes that the host sent the acceptance acknowledgement for that trigger.
 A new message in the same ticket has its own acknowledgement.
 Read the original source to judge whether it requests work; do not acknowledge worker reports, bots, CI, thanks or ordinary discussion.
 Answer quick questions directly without an extra acknowledgement.
