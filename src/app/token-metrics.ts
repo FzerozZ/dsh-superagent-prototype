@@ -13,6 +13,8 @@ export interface TokenMetricsHost {
   readonly store: Pick<Store, 'db' | 'tickets' | 'triggers' | 'threads' | 'decisions'>
   readonly masterId: string
   readonly report?: (error: unknown) => void
+  /** Called whenever a new telemetry row is persisted so event-driven pushers can flush promptly. */
+  readonly onChange?: () => void
 }
 
 interface SessionProjectionService {
@@ -596,6 +598,7 @@ export class TokenMetrics {
       if (evalId) this.rememberPending(this.pendingEvalRows, evalId, rowId)
       for (const triggerId of extractedTriggers) this.rememberPending(this.pendingTriggerRows, triggerId, rowId)
     }
+    this.host.onChange?.()
   }
 
   private extractOrchestratorRefs(
@@ -813,6 +816,7 @@ export class TokenMetrics {
       entry.summaryInputTokens ?? null, entry.summaryOutputTokens ?? null, entry.summaryCacheReadTokens ?? null,
       error ? truncate(error, SUMMARY_MAX) : null,
     )
+    this.host.onChange?.()
   }
 
   private insertStageEvent(entry: {
@@ -840,5 +844,6 @@ export class TokenMetrics {
       entry.startedAt, entry.endedAt, entry.durationMs, entry.outcome, entry.summary,
       entry.detail ? JSON.stringify(entry.detail) : null,
     )
+    this.host.onChange?.()
   }
 }

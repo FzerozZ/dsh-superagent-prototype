@@ -1,4 +1,4 @@
-/** Configurable periodic HTTP pusher that forwards telemetry snapshots and incremental events to an external Cloudflare Worker console. */
+/** Event-driven HTTP pusher (with optional idle heartbeat) that forwards telemetry snapshots and incremental events to an external Cloudflare Worker console. */
 import type { Machine } from '../deployment.ts'
 import { KV } from '../kv.ts'
 import type { Store } from './store.ts'
@@ -38,40 +38,68 @@ export interface TelemetryPusherHost {
   repository(): string | undefined
   load(): { running: number; queued: number; maxWorkers: number; paused: boolean }
   log?(message: string): void
+  /** Coalescing delay in ms before pushing after a change event (defaults to 500ms). */
+  debounceMs?: number
 }
 
 const BATCH_LIMIT = 200
 const MAX_BATCHES_PER_TICK = 5
 const REQUEST_TIMEOUT_MS = 15_000
-const MIN_INTERVAL_MS = 5_000
+const MIN_HEARTBEAT_MS = 5_000
+const DEFAULT_DEBOUNCE_MS = 500
+const RETRY_BASE_MS = 5_000
+const RETRY_MAX_MS = 60_000
 const DEFAULT_WATERMARKS: TelemetryWatermarks = { last_call_id: 0, last_compaction_id: 0, last_stage_id: 0 }
 
 /**
- * Periodically pushes global totals, team pipeline rollups, per-ticket snapshots, and watermark-tracked incremental
- * `token_calls`, `token_compactions`, and `stage_events` to a configured HTTP(S) endpoint (such as a Cloudflare Worker).
- * Reads volatile plugin configuration on every tick so operators can toggle pushing on/off or update URL/interval without a restart.
+ * Pushes global totals, team pipeline rollups, per-ticket snapshots, and watermark-tracked incremental
+ * `token_calls`, `token_compactions`, and `stage_events` to a configured HTTP(S) endpoint (such as a Cloudflare Worker)
+ * whenever any change occurs (`notify()`), with optional idle heartbeat when `telemetryPushIntervalMs > 0`.
+ * Reads volatile plugin configuration on every push so operators can toggle pushing on/off or update URL/interval without a restart.
  */
 export class TelemetryPusher {
-  private timer?: ReturnType<typeof setTimeout>
+  private heartbeatTimer?: ReturnType<typeof setTimeout>
+  private changeTimer?: ReturnType<typeof setTimeout>
   private stopped = false
   private inFlight?: Promise<TelemetryPushResult>
+  private pendingChange = false
   private lastPushedAt: string | null = null
   private lastError: string | null = null
   private consecutiveFailures = 0
 
   constructor(private readonly host: TelemetryPusherHost) {}
 
-  /** Starts the background push loop; safe to call once after Runtime setup completes. */
+  /** Starts the pusher and optional idle heartbeat loop; safe to call once after Runtime setup completes. */
   start(): void {
     this.stopped = false
-    this.schedule()
+    this.scheduleHeartbeat()
   }
 
-  /** Stops future ticks and waits for any in-flight HTTP push to settle. */
+  /** Stops timers and waits for any in-flight HTTP push to settle. */
   async stop(): Promise<void> {
     this.stopped = true
-    if (this.timer) { clearTimeout(this.timer); this.timer = undefined }
+    this.pendingChange = false
+    if (this.heartbeatTimer) { clearTimeout(this.heartbeatTimer); this.heartbeatTimer = undefined }
+    if (this.changeTimer) { clearTimeout(this.changeTimer); this.changeTimer = undefined }
     await this.inFlight?.catch(() => {})
+  }
+
+  /** Schedules an immediate (debounced) push whenever domain or telemetry state changes. */
+  notify(): void {
+    if (this.stopped || this.host.lifetime.aborted) return
+    const { enabled, url } = this.readConfig()
+    if (!enabled || !url) return
+    if (this.inFlight) {
+      this.pendingChange = true
+      return
+    }
+    if (this.changeTimer) return
+    const delay = Math.max(0, this.host.debounceMs ?? DEFAULT_DEBOUNCE_MS)
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = undefined
+      void this.pushNow()
+    }, delay)
+    this.changeTimer.unref?.()
   }
 
   /** Returns current push configuration, runtime health, and persisted SQLite watermarks. */
@@ -89,11 +117,19 @@ export class TelemetryPusher {
     }
   }
 
-  /** Runs a single push cycle immediately, serializing concurrent callers so watermarks never race. */
+  /** Runs a push cycle immediately, serializing concurrent callers and automatically flushing changes that arrive mid-flight. */
   pushNow(): Promise<TelemetryPushResult> {
-    if (this.inFlight) return this.inFlight
+    if (this.changeTimer) { clearTimeout(this.changeTimer); this.changeTimer = undefined }
+    if (this.inFlight) {
+      this.pendingChange = true
+      return this.inFlight
+    }
     const run = this.executeCycle().finally(() => {
       if (this.inFlight === run) this.inFlight = undefined
+      if (this.pendingChange && !this.stopped && !this.host.lifetime.aborted) {
+        this.pendingChange = false
+        this.notify()
+      }
     })
     this.inFlight = run
     return run
@@ -105,7 +141,8 @@ export class TelemetryPusher {
     const url = machine.telemetryPushUrl.get().trim()
     const token = machine.telemetryPushToken.get().trim() || (process.env.DSH_SUPERAGENT_TELEMETRY_TOKEN ?? '').trim()
     const rawInterval = machine.telemetryPushIntervalMs.get()
-    const intervalMs = Number.isFinite(rawInterval) && rawInterval >= MIN_INTERVAL_MS ? Math.round(rawInterval) : 30_000
+    const intervalMs = rawInterval === 0 ? 0
+      : Number.isFinite(rawInterval) && rawInterval >= MIN_HEARTBEAT_MS ? Math.round(rawInterval) : 30_000
     const instanceId = machine.telemetryPushInstanceId.get().trim() || masterId
     return { enabled, url, token, intervalMs, instanceId }
   }
@@ -114,15 +151,32 @@ export class TelemetryPusher {
     return this.host.store.get(KV.telemetry.watermarks) ?? { ...DEFAULT_WATERMARKS }
   }
 
-  private schedule(): void {
+  private scheduleHeartbeat(): void {
     if (this.stopped || this.host.lifetime.aborted) return
-    if (this.timer) clearTimeout(this.timer)
+    if (this.heartbeatTimer) { clearTimeout(this.heartbeatTimer); this.heartbeatTimer = undefined }
     const { intervalMs } = this.readConfig()
-    this.timer = setTimeout(() => {
-      this.timer = undefined
-      void this.pushNow().finally(() => { this.schedule() })
-    }, intervalMs)
-    this.timer.unref?.()
+    // Re-check periodically even when intervalMs === 0 so live-enabling a heartbeat via volatile config takes effect.
+    const waitMs = intervalMs > 0 ? intervalMs : 30_000
+    this.heartbeatTimer = setTimeout(() => {
+      this.heartbeatTimer = undefined
+      const current = this.readConfig()
+      if (current.enabled && current.url && current.intervalMs > 0) {
+        void this.pushNow().finally(() => { this.scheduleHeartbeat() })
+      } else {
+        this.scheduleHeartbeat()
+      }
+    }, waitMs)
+    this.heartbeatTimer.unref?.()
+  }
+
+  private scheduleRetry(): void {
+    if (this.stopped || this.host.lifetime.aborted || this.changeTimer) return
+    const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.min(this.consecutiveFailures - 1, 4))
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = undefined
+      void this.pushNow()
+    }, delay)
+    this.changeTimer.unref?.()
   }
 
   private async executeCycle(): Promise<TelemetryPushResult> {
@@ -179,6 +233,7 @@ export class TelemetryPusher {
       this.lastError = message
       this.consecutiveFailures++
       this.host.log?.(`dsh-superagent telemetry push failed (${this.consecutiveFailures}): ${message}`)
+      this.scheduleRetry()
       return { pushed: false, batches, status: this.status() }
     }
   }

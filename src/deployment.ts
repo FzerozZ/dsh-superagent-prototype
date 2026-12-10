@@ -26,8 +26,8 @@ export const Config = s.object({
     .description('Target HTTP(S) ingest URL for telemetry pushes (e.g. https://.../api/ingest/push).').volatile(),
   telemetryPushToken: s.string().default('')
     .description('Optional Bearer token for telemetry push authentication (falls back to DSH_SUPERAGENT_TELEMETRY_TOKEN).').volatile(),
-  telemetryPushIntervalMs: s.number().min(5000).max(3600000).step(1000).default(30000)
-    .description('Interval between telemetry pushes, in milliseconds.').volatile(),
+  telemetryPushIntervalMs: s.number().min(0).max(3600000).step(1000).default(30000)
+    .description('Idle heartbeat push interval in milliseconds (0 = push only on changes; changes always push immediately).').volatile(),
   telemetryPushInstanceId: s.string().default('')
     .description('Optional instance identifier included in telemetry push payloads (defaults to masterId).').volatile(),
 })

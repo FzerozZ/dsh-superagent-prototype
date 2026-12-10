@@ -351,3 +351,31 @@ it('toggles Cloudflare Worker telemetry pushing via volatile config, sends beare
     vi.unstubAllGlobals()
   }
 })
+
+it('pushes automatically whenever a session or domain change occurs, even with idle heartbeat disabled (intervalMs = 0)', async () => {
+  host = await startRuntime()
+  const { runtime, ctx } = host
+  const sent: Record<string, unknown>[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+    return Response.json({ ok: true })
+  }))
+  try {
+    const machine = runtime.machine as unknown as Record<string, { set(v: unknown): void }>
+    machine.telemetryPushEnabled!.set(true)
+    machine.telemetryPushUrl!.set('https://superagent-console.fzerolong.workers.dev/api/ingest/push')
+    machine.telemetryPushIntervalMs!.set(0)
+
+    const session = makeSession(runtime.masterId, { provider: 'ark', model: 'doubao-seed-2.0' })
+    ctx.emit('session/event', session as never, {
+      type: 'assistant/message', seq: 1, time: Date.now(),
+      data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'auto push' }] }, stream: [], usage: { inputTokens: 50, outputTokens: 10, cacheReadTokens: 450 } },
+    } as never)
+
+    await vi.waitFor(() => { expect(sent).toHaveLength(1) }, { timeout: 3000 })
+    expect((sent[0]!.token_calls as unknown[]).length).toBe(1)
+    expect(runtime.telemetryPusher.status().watermarks.last_call_id).toBe(1)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
