@@ -28,7 +28,7 @@ type Role = 'orchestrator' | 'worker'
 interface Surface { where: string; owner: string; role: Role | 'both'; text: string }
 interface Tool {
   name: string; description: string; parameters: unknown
-  execute: (args: unknown, execution: { signal: AbortSignal }) => Promise<unknown>
+  execute: (args: unknown, execution: { signal: AbortSignal; concludeTurn(): void }) => Promise<unknown>
 }
 type Section = (context: { signal?: AbortSignal }) => string
 interface Skill { name: string; description: string; content: string }
@@ -149,7 +149,7 @@ async function start() {
   runtime.store.saveSettings({ ...settings, policy: { ...settings.policy, sources: allowed }, eval: { ...settings.eval, mode: 'auto' },
     sources: { ...settings.sources, feishu: feishuSource } })
   const run = async (sessionId: string, name: string, args: unknown) =>
-    await tools.get(sessionId)!.get(name)!.execute(args, { signal: new AbortController().signal }) as Record<string, unknown>
+    await tools.get(sessionId)!.get(name)!.execute(args, { signal: new AbortController().signal, concludeTurn: () => {} }) as Record<string, unknown>
   const stop = async () => { await runtime.stop(); vi.restoreAllMocks(); rmSync(directory, { recursive: true, force: true }) }
   return { ctx, runtime, agents, tools, sections, skills, inputs, run, stop }
 }

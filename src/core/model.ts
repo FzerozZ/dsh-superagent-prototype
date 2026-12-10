@@ -28,6 +28,8 @@ export interface Trigger {
   actor: ActorRef
   /** Source-declared: the event was written by a person rather than a bot, CI, or this agent. */
   human: boolean
+  /** An automated observation the Source verified needs no model delivery or evaluation. */
+  recordOnly?: true
   /** Source-declared: the sender addressed the agent, by mentioning it or in a direct message to it. */
   addressed?: 'mention' | 'direct'
   at: string
@@ -235,6 +237,8 @@ export interface Assignment {
 export type TicketInput =
   /** A Trigger on one of its Threads, or attached to it; `human` when a person wrote it. */
   | { id: string; kind: 'trigger'; triggerId: string; at: string; note?: string; human?: true
+    /** Retained for the ticket timeline without being delivered to the worker. */
+    recordOnly?: true
     /** It reached the ticket only on a Thread its Executor follows for context. */
     context?: true
     /**
